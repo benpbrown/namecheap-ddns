@@ -549,7 +549,11 @@ fn assert_recovers_from_truncation(chunk: &'static str) {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "received {} calls", requests.len());
+                        assert!(
+                            Instant::now() < deadline,
+                            "received {} calls",
+                            requests.len()
+                        );
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     Err(e) => panic!("accept failed: {e}"),

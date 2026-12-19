@@ -90,7 +90,10 @@ pub fn client() -> ureq::Agent {
 }
 
 fn request(client: &ureq::Agent, url: &Url) -> Result<Vec<u8>, Failure> {
-    let mut response = client.get(url.as_str()).call().map_err(Failure::transport)?;
+    let mut response = client
+        .get(url.as_str())
+        .call()
+        .map_err(Failure::transport)?;
     let status = response.status().as_u16();
     let header = |key: &str| response.headers().get(key).and_then(|v| v.to_str().ok());
     if status != 200 {
