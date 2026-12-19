@@ -235,7 +235,7 @@ async fn api_error_response() {
 }
 
 #[async_std::test]
-async fn api_multiple_errors_returns_first() {
+async fn api_multiple_errors_do_not_echo_untrusted_text() {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -257,7 +257,8 @@ async fn api_multiple_errors_returns_first() {
         ])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("First error message"));
+        .stderr(predicate::str::contains("Namecheap rejected the update"))
+        .stderr(predicate::str::contains("First error message").not());
 }
 
 #[async_std::test]
@@ -467,6 +468,7 @@ async fn retries_only_the_failed_host_with_the_same_parameters() {
 async fn stops_after_three_attempts_even_when_the_body_claims_success() {
     let server = MockServer::start().await;
     Mock::given(path("/update"))
+        .and(query_param("host", "home"))
         .respond_with(ResponseTemplate::new(502).set_body_string(success_response("1.2.3.4")))
         .expect(3)
         .mount(&server)
@@ -477,6 +479,7 @@ async fn stops_after_three_attempts_even_when_the_body_claims_success() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("502"))
         .stderr(predicate::str::contains("test-ddns-secret").not());
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
 
 #[async_std::test]
@@ -517,29 +520,42 @@ fn help_never_contains_the_environment_password() {
 
 #[test]
 fn a_truncated_response_replays_the_identical_assignment() {
+    // Exercise EOF inside a chunk and between chunks.
+    assert_recovers_from_truncation("ff\r\n<in");
+    assert_recovers_from_truncation("3\r\n<in\r\n");
+}
+
+fn assert_recovers_from_truncation(chunk: &'static str) {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/update", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
         let xml = success_response("1.2.3.4");
-        // Send two incomplete replies (fixed length and chunked), then a
-        // well-framed chunked response.
+        // Send a short fixed-length body, an incomplete chunked reply, then a valid one.
         let fixed = format!("Content-Length: {}\r\n\r\n{}", xml.len(), &xml[..20]);
-        let short = format!(
-            "Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{}",
-            xml.len(),
-            &xml[..20]
-        );
+        let short = format!("Transfer-Encoding: chunked\r\n\r\n{chunk}");
         let full = format!(
             "Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{xml}\r\n0\r\n\r\n",
             xml.len()
         );
         for reply in [fixed, short, full] {
-            let (mut stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "received {} calls", requests.len());
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -608,4 +624,22 @@ async fn rejects_empty_passwords_before_contacting_the_provider() {
         .assert()
         .failure();
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[async_std::test]
+async fn a_provider_cannot_echo_an_encoded_secret_into_logs() {
+    let server = MockServer::start().await;
+    Mock::given(query_param("password", "fake+token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(error_response("password=fake%2Btoken")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    update_command(&server, "home")
+        .env("NAMECHEAP_DDNS_TOKEN", "fake+token")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("fake").not())
+        .stdout(predicate::str::contains("fake").not());
 }

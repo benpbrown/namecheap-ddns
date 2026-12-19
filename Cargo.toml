@@ -18,7 +18,7 @@ clap = { version = "4", features = ["derive", "env"] }
 fastrand = "2"
 httpdate = "1"
 url = "2"
-minreq = { version = "2", features = ["https"] }
+ureq = { version = "3.3", default-features = false, features = ["rustls"] }
 quick-xml = { version = "0.38", features = ["serialize"] }
 serde = { version = "1.0", features = ["derive"] }
 

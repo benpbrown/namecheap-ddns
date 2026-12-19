@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use url::Url;
 
 const REQUEST_TIMEOUT_SECS: u64 = 10;
-const MAX_BODY: usize = 64 * 1024;
+const MAX_BODY: u64 = 64 * 1024;
 const MAX_SERVER_WAIT: Duration = Duration::from_secs(10);
 const BACKOFF_MS: [u64; 2] = [1_000, 2_000];
 
@@ -16,14 +16,14 @@ struct Failure {
 }
 
 impl Failure {
-    fn transport(error: minreq::Error) -> Self {
+    fn transport(error: ureq::Error) -> Self {
         // Do not print errors from the HTTP client. They can include the secret URL.
         let transient = match &error {
-            minreq::Error::AddressNotFound => true,
+            ureq::Error::HostNotFound | ureq::Error::Timeout(_) | ureq::Error::BodyStalled => true,
             // Rust can report transient resolver errors as Uncategorized (Unix)
             // or a raw socket error (Windows). Bound those retries too, but
             // never retry invalid TLS data, configuration or permission errors.
-            minreq::Error::IoError(e) => !matches!(
+            ureq::Error::Io(e) => !matches!(
                 e.kind(),
                 ErrorKind::InvalidInput
                     | ErrorKind::InvalidData
@@ -34,8 +34,11 @@ impl Failure {
             _ => false,
         };
         let message = match error {
-            minreq::Error::IoError(e) => format!("Network error ({})", e.kind()),
-            minreq::Error::AddressNotFound => "Address not found".into(),
+            ureq::Error::Io(e) => format!("Network error ({})", e.kind()),
+            ureq::Error::HostNotFound => "Address not found".into(),
+            ureq::Error::Timeout(_) => "Request timed out".into(),
+            ureq::Error::BodyStalled => "Response stalled".into(),
+            ureq::Error::BodyExceedsLimit(_) => "Response too large".into(),
             _ => "HTTP or TLS protocol error".into(),
         };
         Self {
@@ -44,7 +47,7 @@ impl Failure {
         }
     }
 
-    fn status(code: i32, header: Option<&str>, now: SystemTime) -> Self {
+    fn status(code: u16, header: Option<&str>, now: SystemTime) -> Self {
         let mut message = format!("HTTP {code}");
         let retry_after = if matches!(code, 408 | 429 | 500 | 502 | 503 | 504) {
             let wait = header.map_or(Duration::ZERO, |value| parse_wait(value.trim(), now));
@@ -75,59 +78,45 @@ fn parse_wait(value: &str, now: SystemTime) -> Duration {
         .unwrap_or_default()
 }
 
-fn request(url: &Url) -> Result<Vec<u8>, Failure> {
-    let mut response = minreq::get(url.as_str())
-        .with_follow_redirects(false)
-        .with_max_headers_size(32_768)
-        .with_max_status_line_length(4096)
-        .with_timeout(REQUEST_TIMEOUT_SECS)
-        .send_lazy()
-        .map_err(Failure::transport)?;
+pub fn client() -> ureq::Agent {
+    // The source address matters for DDNS. Do not route through ambient proxies.
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECS)))
+        .build()
+        .into()
+}
 
-    if response.status_code != 200 {
+fn request(client: &ureq::Agent, url: &Url) -> Result<Vec<u8>, Failure> {
+    let mut response = client.get(url.as_str()).call().map_err(Failure::transport)?;
+    let status = response.status().as_u16();
+    let header = |key: &str| response.headers().get(key).and_then(|v| v.to_str().ok());
+    if status != 200 {
         return Err(Failure::status(
-            response.status_code,
-            response.headers.get("retry-after").map(String::as_str),
+            status,
+            header("retry-after"),
             SystemTime::now(),
         ));
     }
 
-    let length = response
-        .headers
-        .get("content-length")
-        .and_then(|s| s.trim().parse::<usize>().ok());
-    let too_large = || Failure {
-        message: "Response too large".into(),
-        retry_after: None,
-    };
+    let length = header("content-length").and_then(|s| s.trim().parse::<u64>().ok());
     if length.is_some_and(|n| n > MAX_BODY) {
-        return Err(too_large());
+        return Err(Failure::transport(ureq::Error::BodyExceedsLimit(MAX_BODY)));
     }
-    let mut body = Vec::new();
-    for byte in &mut response {
-        if body.len() == MAX_BODY {
-            return Err(too_large());
-        }
-        body.push(byte.map_err(Failure::transport)?.0);
-    }
-    // minreq can silently end its iterator on EOF. It removes the chunked
-    // header only after consuming the final chunk and trailers.
-    let incomplete_chunk = response
-        .headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("chunked"));
-    if incomplete_chunk || length.is_some_and(|n| n > body.len()) {
-        return Err(Failure::transport(minreq::Error::IoError(
-            ErrorKind::UnexpectedEof.into(),
-        )));
-    }
-    Ok(body)
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_BODY)
+        .read_to_vec()
+        .map_err(Failure::transport)
 }
 
-pub fn fetch(url: &Url) -> Result<String> {
+pub fn fetch(client: &ureq::Agent, url: &Url) -> Result<String> {
     let mut windows = BACKOFF_MS.into_iter();
     loop {
-        match request(url) {
+        match request(client, url) {
             Ok(bytes) => {
                 return String::from_utf8(bytes).map_err(|_| anyhow!("Invalid response encoding"));
             }
@@ -165,7 +154,7 @@ mod tests {
     #[test]
     fn transient_transport_errors_only() {
         let retry = |kind: ErrorKind| {
-            Failure::transport(minreq::Error::IoError(kind.into()))
+            Failure::transport(ureq::Error::Io(kind.into()))
                 .retry_after
                 .is_some()
         };
