@@ -410,3 +410,103 @@ async fn api_malformed_response() {
         .failure()
         .stderr(predicate::str::contains("Failed to parse API response"));
 }
+
+fn update_command(server: &MockServer, hosts: &str) -> Command {
+    let mut cmd = Command::new(cargo::cargo_bin!("namecheap-ddns"));
+    cmd.env_remove("NAMECHEAP_DDNS_IP")
+        .env("NAMECHEAP_DDNS_TOKEN", "test-ddns-secret")
+        .args([
+            "--api-url",
+            &format!("{}/update", server.uri()),
+            "--domain",
+            "example.com",
+            "--subdomain",
+            hosts,
+        ]);
+    cmd
+}
+
+#[async_std::test]
+async fn retries_only_the_failed_host_with_the_same_parameters() {
+    let server = MockServer::start().await;
+    let ip = "192.0.2.1";
+    let success = ResponseTemplate::new(200).set_body_string(success_response(ip));
+    Mock::given(query_param("host", "www"))
+        .respond_with(success.clone())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(query_param("host", "api"))
+        .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(query_param("host", "api"))
+        .respond_with(success)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    update_command(&server, "www,api")
+        .args(["--ip", ip])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("503"))
+        .stderr(predicate::str::contains("test-ddns-secret").not());
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].url, requests[2].url);
+    assert_eq!(requests[1].url.query_pairs().count(), 4);
+    let mut params = requests[1].url.query_pairs();
+    assert!(params.any(|(k, v)| k == "ip" && v == ip));
+}
+
+#[async_std::test]
+async fn stops_after_three_attempts_even_when_the_body_claims_success() {
+    let server = MockServer::start().await;
+    Mock::given(path("/update"))
+        .respond_with(ResponseTemplate::new(502).set_body_string(success_response("1.2.3.4")))
+        .expect(3)
+        .mount(&server)
+        .await;
+    update_command(&server, "home")
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("502"))
+        .stderr(predicate::str::contains("test-ddns-secret").not());
+}
+
+#[async_std::test]
+async fn permanent_errors_and_long_retry_after_do_not_replay() {
+    for response in [
+        ResponseTemplate::new(401).set_body_string(success_response("1.2.3.4")),
+        ResponseTemplate::new(429).insert_header("Retry-After", "120"),
+        ResponseTemplate::new(302).insert_header("Location", "/redirected"),
+        ResponseTemplate::new(200).set_body_string(error_response("bad test-ddns-secret")),
+        ResponseTemplate::new(200).set_body_string("<invalid>test-ddns-secret"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        update_command(&server, "home")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("test-ddns-secret").not());
+    }
+}
+
+#[test]
+fn help_never_contains_the_environment_password() {
+    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+        .env("NAMECHEAP_DDNS_TOKEN", "secret-from-environment")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("secret-from-environment").not());
+}

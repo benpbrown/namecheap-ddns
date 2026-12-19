@@ -924,6 +924,8 @@ dependencies = [
  "assert_cmd",
  "async-std",
  "clap",
+ "fastrand",
+ "httpdate",
  "minreq",
  "predicates",
  "quick-xml",
