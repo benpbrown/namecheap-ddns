@@ -11,3 +11,4 @@
 1. Run the `comprehensive-review` skill on the full pull request diff, including its security review.
 2. Comment `@codex review` on the GitHub pull request and wait for a completed review. A pending reaction or silence is not a clean review.
 3. Verify findings from both reviews and fix every real issue. After changes, rerun the tests and both reviews on the latest commit. Repeat until both reviews have no outstanding findings and CI passes.
+4. If `PUBLISHING.md` exists, follow its instructions for recording the review and verifying publication.
