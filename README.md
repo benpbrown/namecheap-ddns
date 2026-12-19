@@ -18,6 +18,20 @@ macOS, restore the executable bit
 with `chmod +x namecheap-ddns` after unzipping. To build this fork from a checkout,
 run `cargo install --locked --path .`.
 
+### Windows PowerShell
+
+From the extracted folder, set `NAMECHEAP_DDNS_TOKEN` in your environment
+to the Dynamic DNS password for the domain. Replace the example domain and
+host before running the command.
+
+```powershell
+.\namecheap-ddns.exe --domain example.com --subdomain home
+```
+
+For a scheduled task, use the full path to the executable and make the token
+available to the account that runs the task. Keep the password out of the
+task arguments.
+
 ## Scheduling and retries
 
 Run the command on the network whose public IPv4 address you want to publish.
