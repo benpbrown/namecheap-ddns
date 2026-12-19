@@ -8,10 +8,13 @@ retries and native Windows builds.
 
 ## Installation
 
-Download the artifact for your platform from a successful
-[Actions run](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml).
+Choose the latest successful
+[push to master](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml?query=branch%3Amaster+event%3Apush)
+and download the artifact for your platform. Only run builds from a trusted
+commit. Pull requests can contain unreviewed code.
 For Windows x64, unzip `namecheap-ddns-x86_64-pc-windows-msvc` and run
-`namecheap-ddns.exe --version`. On Linux or macOS, restore the executable bit
+`.\namecheap-ddns.exe --version` from that folder in PowerShell. On Linux or
+macOS, restore the executable bit
 with `chmod +x namecheap-ddns` after unzipping. To build this fork from a checkout,
 run `cargo install --locked --path .`.
 
@@ -32,8 +35,10 @@ in the scheduler.
 * Each host gets up to three attempts, each with a 10-second request timeout.
   A timeout can mean the update succeeded but the reply was lost. Repeating
   the same assignment is safe for a single writer. Earlier hosts are never
-  replayed by the retry loop.
-* Connection interruptions, timeouts, short responses with a declared length,
+  replayed by the retry loop. Some operating systems do not distinguish
+  temporary DNS lookup errors from a missing host. Both can exhaust the same
+  limited retry budget.
+* Connection interruptions, lookup failures, timeouts, truncated bodies,
   and HTTP 408, 429, 500, 502, 503 or 504 trigger randomized backoff.
   The first retry waits 0–1 second and the second waits 0–2 seconds.
   A valid `Retry-After` in seconds or HTTP-date format is a minimum delay

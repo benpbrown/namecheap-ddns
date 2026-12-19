@@ -59,7 +59,13 @@ struct Cli {
     ip: Option<String>,
 
     /// The secret token
-    #[clap(short, long, env = "NAMECHEAP_DDNS_TOKEN", hide_env_values = true)]
+    #[clap(
+        short,
+        long,
+        env = "NAMECHEAP_DDNS_TOKEN",
+        hide_env_values = true,
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
     token: String,
 
     /// The API URL

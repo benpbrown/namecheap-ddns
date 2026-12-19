@@ -20,18 +20,16 @@ impl Failure {
         // Do not print errors from the HTTP client. They can include the secret URL.
         let transient = match &error {
             minreq::Error::AddressNotFound => true,
-            minreq::Error::IoError(e) => matches!(
+            // Rust can report transient resolver errors as Uncategorized (Unix)
+            // or a raw socket error (Windows). Bound those retries too, but
+            // never retry invalid TLS data, configuration or permission errors.
+            minreq::Error::IoError(e) => !matches!(
                 e.kind(),
-                ErrorKind::TimedOut
-                    | ErrorKind::WouldBlock
-                    | ErrorKind::Interrupted
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::ConnectionRefused
-                    | ErrorKind::BrokenPipe
-                    | ErrorKind::UnexpectedEof
-                    | ErrorKind::NetworkUnreachable
-                    | ErrorKind::HostUnreachable
+                ErrorKind::InvalidInput
+                    | ErrorKind::InvalidData
+                    | ErrorKind::PermissionDenied
+                    | ErrorKind::Unsupported
+                    | ErrorKind::Other
             ),
             _ => false,
         };
@@ -78,7 +76,7 @@ fn parse_wait(value: &str, now: SystemTime) -> Duration {
 }
 
 fn request(url: &Url) -> Result<Vec<u8>, Failure> {
-    let response = minreq::get(url.as_str())
+    let mut response = minreq::get(url.as_str())
         .with_follow_redirects(false)
         .with_max_headers_size(32_768)
         .with_max_status_line_length(4096)
@@ -86,7 +84,7 @@ fn request(url: &Url) -> Result<Vec<u8>, Failure> {
         .send_lazy()
         .map_err(Failure::transport)?;
 
-    if !(200..300).contains(&response.status_code) {
+    if response.status_code != 200 {
         return Err(Failure::status(
             response.status_code,
             response.headers.get("retry-after").map(String::as_str),
@@ -98,18 +96,27 @@ fn request(url: &Url) -> Result<Vec<u8>, Failure> {
         .headers
         .get("content-length")
         .and_then(|s| s.trim().parse::<usize>().ok());
+    let too_large = || Failure {
+        message: "Response too large".into(),
+        retry_after: None,
+    };
+    if length.is_some_and(|n| n > MAX_BODY) {
+        return Err(too_large());
+    }
     let mut body = Vec::new();
-    for byte in response {
+    for byte in &mut response {
         if body.len() == MAX_BODY {
-            return Err(Failure {
-                message: "Response too large".into(),
-                retry_after: None,
-            });
+            return Err(too_large());
         }
         body.push(byte.map_err(Failure::transport)?.0);
     }
-    // minreq can return a short body on EOF without reporting an I/O error.
-    if length.is_some_and(|expected| expected > body.len()) {
+    // minreq can silently end its iterator on EOF. It removes the chunked
+    // header only after consuming the final chunk and trailers.
+    let incomplete_chunk = response
+        .headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("chunked"));
+    if incomplete_chunk || length.is_some_and(|n| n > body.len()) {
         return Err(Failure::transport(minreq::Error::IoError(
             ErrorKind::UnexpectedEof.into(),
         )));

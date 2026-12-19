@@ -471,7 +471,7 @@ async fn stops_after_three_attempts_even_when_the_body_claims_success() {
         .expect(3)
         .mount(&server)
         .await;
-    update_command(&server, "home")
+    update_command(&server, "home,next")
         .assert()
         .failure()
         .stdout(predicate::str::is_empty())
@@ -485,6 +485,8 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
         ResponseTemplate::new(401).set_body_string(success_response("1.2.3.4")),
         ResponseTemplate::new(429).insert_header("Retry-After", "120"),
         ResponseTemplate::new(501),
+        ResponseTemplate::new(204),
+        ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 65_537]),
         ResponseTemplate::new(400),
         ResponseTemplate::new(302).insert_header("Location", "/redirected"),
         ResponseTemplate::new(200).set_body_string(error_response("bad test-ddns-secret")),
@@ -496,7 +498,7 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
             .expect(1)
             .mount(&server)
             .await;
-        update_command(&server, "home")
+        update_command(&server, "home,next")
             .assert()
             .failure()
             .stderr(predicate::str::contains("test-ddns-secret").not());
@@ -524,7 +526,19 @@ fn a_truncated_response_replays_the_identical_assignment() {
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
         let xml = success_response("1.2.3.4");
-        for body in [&xml[..20], &xml[..]] {
+        // Send two incomplete replies (fixed length and chunked), then a
+        // well-framed chunked response.
+        let fixed = format!("Content-Length: {}\r\n\r\n{}", xml.len(), &xml[..20]);
+        let short = format!(
+            "Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{}",
+            xml.len(),
+            &xml[..20]
+        );
+        let full = format!(
+            "Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{xml}\r\n0\r\n\r\n",
+            xml.len()
+        );
+        for reply in [fixed, short, full] {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -536,12 +550,7 @@ fn a_truncated_response_replays_the_identical_assignment() {
                     break;
                 }
             }
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                xml.len()
-            )
-            .unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n{reply}").unwrap();
         }
         requests
     });
@@ -553,33 +562,50 @@ fn a_truncated_response_replays_the_identical_assignment() {
         .success();
     let requests = server.join().unwrap();
     assert_eq!(requests[0], requests[1]);
+    assert_eq!(requests[0], requests[2]);
 }
 
 #[async_std::test]
 async fn respects_throttling_and_recovers_without_an_explicit_ip() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
     let server = MockServer::start().await;
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&arrivals);
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1"))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(408))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(success_response("1.2.3.4")))
-        .expect(1)
+        .respond_with(move |_: &wiremock::Request| {
+            let mut times = observed.lock().unwrap();
+            times.push(Instant::now());
+            match times.len() {
+                1 => ResponseTemplate::new(429).insert_header("Retry-After", "2"),
+                2 => ResponseTemplate::new(408),
+                _ => ResponseTemplate::new(200).set_body_string(success_response("1.2.3.4")),
+            }
+        })
+        .expect(3)
         .mount(&server)
         .await;
 
-    let start = std::time::Instant::now();
     update_command(&server, "home").assert().success();
-    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
     for request in server.received_requests().await.unwrap() {
         assert!(!request.url.query_pairs().any(|(key, _)| key == "ip"));
     }
+    let times = arrivals.lock().unwrap();
+    assert_eq!(times.len(), 3);
+    assert!(times[1] - times[0] >= Duration::from_secs(2));
+}
+
+#[async_std::test]
+async fn rejects_empty_passwords_before_contacting_the_provider() {
+    let server = MockServer::start().await;
+    update_command(&server, "home")
+        .args(["--token", ""])
+        .assert()
+        .failure();
+    update_command(&server, "home")
+        .env("NAMECHEAP_DDNS_TOKEN", "")
+        .assert()
+        .failure();
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
