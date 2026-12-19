@@ -489,7 +489,6 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
         ResponseTemplate::new(429).insert_header("Retry-After", "120"),
         ResponseTemplate::new(501),
         ResponseTemplate::new(204),
-        ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 65_537]),
         ResponseTemplate::new(400),
         ResponseTemplate::new(302).insert_header("Location", "/redirected"),
         ResponseTemplate::new(200).set_body_string(error_response("bad test-ddns-secret")),
@@ -506,6 +505,31 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
             .failure()
             .stderr(predicate::str::contains("test-ddns-secret").not());
     }
+}
+
+#[async_std::test]
+async fn accepts_valid_xml_at_the_size_limit_and_rejects_one_more_byte() {
+    let server = MockServer::start().await;
+    let xml = success_response("1.2.3.4");
+    let at_limit = format!("{xml}{}", " ".repeat(65_536 - xml.len()));
+    assert_eq!(at_limit.len(), 65_536);
+
+    Mock::given(query_param("host", "large"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{at_limit} ")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(query_param("host", "exact"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(at_limit))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    update_command(&server, "exact").assert().success();
+    update_command(&server, "large")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Response too large"));
 }
 
 #[test]
