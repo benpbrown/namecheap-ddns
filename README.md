@@ -20,9 +20,12 @@ run `cargo install --locked --path .`.
 
 ### Windows PowerShell
 
-From the extracted folder, set `NAMECHEAP_DDNS_TOKEN` in your environment
-to the Dynamic DNS password for the domain. Replace the example domain and
-host before running the command.
+From the extracted folder, run `.\namecheap-ddns.exe --help` to see the
+options. This command needs no token and makes no DNS changes.
+
+To update a record, set `NAMECHEAP_DDNS_TOKEN` in your environment to the
+Dynamic DNS password for the domain. Replace the example domain and host
+before running the command.
 
 ```powershell
 .\namecheap-ddns.exe --domain example.com --subdomain home
