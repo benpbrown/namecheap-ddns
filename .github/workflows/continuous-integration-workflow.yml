@@ -1,60 +1,66 @@
----
 name: Continuous integration
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   ci:
+    name: Build and test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - build: linux-gnu
-            os: ubuntu-latest
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - build: linux-musl
-            os: ubuntu-latest
+          - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-          - build: linux-arm64
-            os: ubuntu-24.04-arm
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - build: macos-x86
-            os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
-          - build: macos-arm64
-            os: macos-latest
+          - os: macos-latest
             target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/cache@v5
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/.crates.toml
-            ~/.cargo/.crates2.json
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+          key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
       - name: Install musl-tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Build
-        run: cargo build --target ${{ matrix.target }}
-      - name: Test
-        run: cargo test --target ${{ matrix.target }}
-      - name: Clippy
-        run: cargo clippy --target ${{ matrix.target }} -- -D warnings
-      - name: Format check
+      - name: Check formatting
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo fmt --all -- --check
-      - name: Rename binary
-        run: mv target/${{ matrix.target }}/debug/namecheap-ddns namecheap-ddns-${{ github.sha }}-${{ matrix.target }}
-      - name: Upload artifact
-        uses: actions/upload-artifact@v6
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Test
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Smoke test
+        shell: bash
+        run: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }} --version
+      - uses: actions/upload-artifact@v6
         with:
           name: namecheap-ddns-${{ matrix.target }}
-          path: namecheap-ddns-${{ github.sha }}-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error

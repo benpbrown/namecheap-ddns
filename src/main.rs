@@ -1,3 +1,5 @@
+mod retry;
+
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use quick_xml::de::from_str;
@@ -5,7 +7,6 @@ use serde::Deserialize;
 use url::Url;
 
 const API_URL: &str = "https://dynamicdns.park-your-domain.com/update";
-const REQUEST_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Deserialize)]
 struct ErrorList {
@@ -35,7 +36,7 @@ impl Response {
     }
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Cli {
     /// The root domain (e.g., example.com)
@@ -58,7 +59,13 @@ struct Cli {
     ip: Option<String>,
 
     /// The secret token
-    #[clap(short, long, env = "NAMECHEAP_DDNS_TOKEN")]
+    #[clap(
+        short,
+        long,
+        env = "NAMECHEAP_DDNS_TOKEN",
+        hide_env_values = true,
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
     token: String,
 
     /// The API URL
@@ -66,54 +73,46 @@ struct Cli {
     api_url: String,
 }
 
-fn update(
-    api_url: &str,
-    domain: &str,
-    subdomain: &str,
-    token: &str,
-    ip: Option<&str>,
-) -> Result<()> {
-    let mut url = Url::parse(api_url)?;
+fn update(client: &ureq::Agent, cli: &Cli, subdomain: &str) -> Result<()> {
+    let domain = &cli.domain;
+    let mut url = Url::parse(&cli.api_url)?;
     url.query_pairs_mut()
         .append_pair("domain", domain)
         .append_pair("host", subdomain)
-        .append_pair("password", token);
-    if let Some(ip) = ip {
+        .append_pair("password", &cli.token);
+    if let Some(ip) = &cli.ip {
         url.query_pairs_mut().append_pair("ip", ip);
     }
 
-    let response = minreq::get(url.as_str())
-        .with_timeout(REQUEST_TIMEOUT_SECS)
-        .send()
-        .with_context(|| format!("Failed to connect to {api_url}"))?;
-    let body: Response = from_str(response.as_str()?).context("Failed to parse API response")?;
+    let xml = retry::fetch(client, &url)?;
+    let body: Response = from_str(&xml).map_err(|_| anyhow!("Failed to parse API response"))?;
 
     if body.success() {
         let ip = body
             .ip
-            .ok_or_else(|| anyhow!("Missing IP address in response"))?;
+            .ok_or_else(|| anyhow!("Missing IP address in response"))?
+            .parse::<std::net::Ipv4Addr>()
+            .context("Invalid IPv4 address in response")?;
         println!("{subdomain}.{domain} IP address updated to: {ip}");
         Ok(())
     } else {
-        let error = body
-            .error()
-            .unwrap_or_else(|| "Failed with unknown error".to_string());
-        Err(anyhow!("{error}"))
+        // Never log untrusted provider text. It may contain an encoded query.
+        let message = match body.error().as_deref() {
+            Some("Passwords do not match") => "Passwords do not match",
+            Some(_) => "Namecheap rejected the update",
+            None => "Failed with unknown error",
+        };
+        Err(anyhow!("{message}"))
     }
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    let client = retry::client();
     for subdomain in &cli.subdomain {
-        update(
-            &cli.api_url,
-            &cli.domain,
-            subdomain,
-            &cli.token,
-            cli.ip.as_deref(),
-        )
-        .with_context(|| format!("Failed to update {subdomain}.{}", cli.domain))?;
+        update(&client, &cli, subdomain)
+            .with_context(|| format!("Failed to update {subdomain}.{}", cli.domain))?;
     }
 
     Ok(())
