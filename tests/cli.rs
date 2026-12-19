@@ -484,6 +484,8 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
     for response in [
         ResponseTemplate::new(401).set_body_string(success_response("1.2.3.4")),
         ResponseTemplate::new(429).insert_header("Retry-After", "120"),
+        ResponseTemplate::new(501),
+        ResponseTemplate::new(400),
         ResponseTemplate::new(302).insert_header("Location", "/redirected"),
         ResponseTemplate::new(200).set_body_string(error_response("bad test-ddns-secret")),
         ResponseTemplate::new(200).set_body_string("<invalid>test-ddns-secret"),
@@ -551,4 +553,33 @@ fn a_truncated_response_replays_the_identical_assignment() {
         .success();
     let requests = server.join().unwrap();
     assert_eq!(requests[0], requests[1]);
+}
+
+#[async_std::test]
+async fn respects_throttling_and_recovers_without_an_explicit_ip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(408))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(success_response("1.2.3.4")))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let start = std::time::Instant::now();
+    update_command(&server, "home").assert().success();
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    for request in server.received_requests().await.unwrap() {
+        assert!(!request.url.query_pairs().any(|(key, _)| key == "ip"));
+    }
 }

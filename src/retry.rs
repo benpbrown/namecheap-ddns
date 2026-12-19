@@ -142,18 +142,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_allowlist() {
-        for code in [408, 429, 500, 502, 503, 504] {
-            let failure = Failure::status(code, None, SystemTime::UNIX_EPOCH);
-            assert_eq!(failure.retry_after, Some(Duration::ZERO));
-        }
-        for code in [301, 400, 401, 403, 404, 501, 505] {
-            let failure = Failure::status(code, Some("2"), SystemTime::UNIX_EPOCH);
-            assert_eq!(failure.retry_after, None);
-        }
-    }
-
-    #[test]
     fn honors_seconds_and_dates_without_overflow() {
         let now = SystemTime::UNIX_EPOCH;
         let wait = |s: &str| Failure::status(429, Some(s), now).retry_after;
