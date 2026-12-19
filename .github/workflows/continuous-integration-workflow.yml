@@ -3,18 +3,14 @@ on:
   push:
     branches: [master]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   ci:
+    if: github.event.repository.visibility == 'public'
     name: Build and test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -56,15 +52,23 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo fmt --all -- --check
       - name: Clippy
+        id: clippy
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Test
+        id: tests
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build release binary
+        id: build
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Smoke test
+        id: smoke
         shell: bash
         run: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }} --version
+      # A skipped step can leave a job green. Only package fully tested binaries.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: >-
+          steps.clippy.outcome == 'success' && steps.tests.outcome == 'success' &&
+          steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
         with:
           name: namecheap-ddns-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }}
