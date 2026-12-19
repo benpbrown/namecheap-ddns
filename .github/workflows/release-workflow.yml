@@ -1,84 +1,41 @@
----
 name: Release
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: Build release binaries
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - build: linux-gnu
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - build: linux-musl
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - build: linux-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - build: macos-x86
-            os: macos-latest
-            target: x86_64-apple-darwin
-          - build: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/.crates.toml
-            ~/.cargo/.crates2.json
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Install musl-tools
-        if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Build
-        run: cargo build --target ${{ matrix.target }} --release
-      - name: Build archive
-        run: |
-          binary_name="namecheap-ddns"
-          archive_name="$binary_name-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
-
-          tar -C "target/${{ matrix.target }}/release" \
-            -czf "$archive_name" "$binary_name"
-          echo "ASSET=$archive_name" >> $GITHUB_ENV
-      - name: Upload artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: ${{ env.ASSET }}
-          path: ${{ env.ASSET }}
-
+    uses: ./.github/workflows/continuous-integration-workflow.yml
   release:
-    name: Create release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v7
         with:
+          pattern: namecheap-ddns-*
           path: artifacts
-          merge-multiple: true
-      - name: Generate checksums
+      - name: Package tested binaries
+        shell: bash
         run: |
-          cd artifacts
-          sha256sum *.tar.gz > checksums-sha256.txt
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/*.tar.gz
-            artifacts/checksums-sha256.txt
+          mkdir dist
+          for dir in artifacts/namecheap-ddns-*; do
+            target="${dir#artifacts/namecheap-ddns-}"
+            archive="dist/namecheap-ddns-${GITHUB_REF_NAME}-${target}"
+            if [[ -f "$dir/namecheap-ddns.exe" ]]; then
+              zip -j "$archive.zip" "$dir/namecheap-ddns.exe"
+            else
+              chmod +x "$dir/namecheap-ddns"
+              tar -czf "$archive.tar.gz" -C "$dir" namecheap-ddns
+            fi
+          done
+          cd dist
+          sha256sum *.tar.gz *.zip > checksums-sha256.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
