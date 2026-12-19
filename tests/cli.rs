@@ -141,7 +141,7 @@ fn version_output() {
         .stdout(predicate::str::contains("namecheap-ddns"));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn successful_update() {
     let mock_server = MockServer::start().await;
 
@@ -172,7 +172,7 @@ async fn successful_update() {
         ));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn successful_update_with_custom_ip() {
     let mock_server = MockServer::start().await;
 
@@ -206,7 +206,7 @@ async fn successful_update_with_custom_ip() {
         ));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn api_error_response() {
     let mock_server = MockServer::start().await;
 
@@ -234,7 +234,7 @@ async fn api_error_response() {
         .stderr(predicate::str::contains("Passwords do not match"));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn api_multiple_errors_do_not_echo_untrusted_text() {
     let mock_server = MockServer::start().await;
 
@@ -261,7 +261,7 @@ async fn api_multiple_errors_do_not_echo_untrusted_text() {
         .stderr(predicate::str::contains("First error message").not());
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn multiple_subdomains() {
     let mock_server = MockServer::start().await;
 
@@ -306,7 +306,7 @@ async fn multiple_subdomains() {
         ));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn env_var_configuration() {
     let mock_server = MockServer::start().await;
 
@@ -334,7 +334,7 @@ async fn env_var_configuration() {
         ));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn api_success_but_missing_ip() {
     let mock_server = MockServer::start().await;
 
@@ -360,7 +360,7 @@ async fn api_success_but_missing_ip() {
         .stderr(predicate::str::contains("Missing IP address in response"));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn api_error_but_missing_message() {
     let mock_server = MockServer::start().await;
 
@@ -386,7 +386,7 @@ async fn api_error_but_missing_message() {
         .stderr(predicate::str::contains("Failed with unknown error"));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn api_malformed_response() {
     let mock_server = MockServer::start().await;
 
@@ -427,7 +427,7 @@ fn update_command(server: &MockServer, hosts: &str) -> Command {
     cmd
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn retries_only_the_failed_host_with_the_same_parameters() {
     let server = MockServer::start().await;
     let ip = "192.0.2.1";
@@ -464,7 +464,7 @@ async fn retries_only_the_failed_host_with_the_same_parameters() {
     assert!(params.any(|(k, v)| k == "ip" && v == ip));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn stops_after_three_attempts_even_when_the_body_claims_success() {
     let server = MockServer::start().await;
     Mock::given(path("/update"))
@@ -482,7 +482,7 @@ async fn stops_after_three_attempts_even_when_the_body_claims_success() {
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn permanent_errors_and_long_retry_after_do_not_replay() {
     for response in [
         ResponseTemplate::new(401).set_body_string(success_response("1.2.3.4")),
@@ -507,7 +507,7 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
     }
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn accepts_valid_xml_at_the_size_limit_and_rejects_one_more_byte() {
     let server = MockServer::start().await;
     let xml = success_response("1.2.3.4");
@@ -609,7 +609,7 @@ fn assert_recovers_from_truncation(chunk: &'static str) {
     assert_eq!(requests[0], requests[2]);
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn respects_throttling_and_recovers_without_an_explicit_ip() {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -640,7 +640,7 @@ async fn respects_throttling_and_recovers_without_an_explicit_ip() {
     assert!(times[1] - times[0] >= Duration::from_secs(2));
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn rejects_empty_passwords_before_contacting_the_provider() {
     let server = MockServer::start().await;
     update_command(&server, "home")
@@ -654,7 +654,7 @@ async fn rejects_empty_passwords_before_contacting_the_provider() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[async_std::test]
+#[tokio::test]
 async fn a_provider_cannot_echo_an_encoded_secret_into_logs() {
     let server = MockServer::start().await;
     Mock::given(query_param("password", "fake+token"))

@@ -31,14 +31,15 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
-      - uses: actions/cache@v5
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -59,7 +60,7 @@ jobs:
       - name: Smoke test
         shell: bash
         run: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }} --version
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: namecheap-ddns-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }}
