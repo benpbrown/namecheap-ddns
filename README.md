@@ -6,17 +6,28 @@ A one-shot updater for Namecheap A + Dynamic DNS records. This fork of
 [nickjer/namecheap-ddns](https://github.com/nickjer/namecheap-ddns) adds bounded
 retries and native Windows builds.
 
-## Installation
+## Download the latest build
 
-Choose the latest successful
-[push to master](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml?query=branch%3Amaster+event%3Apush)
-and download the artifact for your platform. Only run builds from a trusted
-commit. Pull requests can contain unreviewed code.
-For Windows x64, unzip `namecheap-ddns-x86_64-pc-windows-msvc` and run
-`.\namecheap-ddns.exe --version` from that folder in PowerShell. On Linux or
-macOS, restore the executable bit
-with `chmod +x namecheap-ddns` after unzipping. To build this fork from a checkout,
-run `cargo install --locked --path .`.
+1. Sign in to GitHub and open [successful builds of `master`](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml?query=branch%3Amaster+event%3Apush+status%3Asuccess).
+2. Click the **first run**. Scroll down to **Artifacts** and click the name
+   for your platform to download the ZIP. These builds expire. Only tagged
+   versions appear under Releases.
+
+| Platform | Artifact |
+| --- | --- |
+| **Windows x64** | `namecheap-ddns-x86_64-pc-windows-msvc` |
+| macOS, Apple silicon | `namecheap-ddns-aarch64-apple-darwin` |
+| macOS, Intel | `namecheap-ddns-x86_64-apple-darwin` |
+| Linux x64, glibc | `namecheap-ddns-x86_64-unknown-linux-gnu` |
+| Linux x64, musl (Alpine) | `namecheap-ddns-x86_64-unknown-linux-musl` |
+| Linux ARM64, glibc | `namecheap-ddns-aarch64-unknown-linux-gnu` |
+
+Extract the ZIP. On **Windows**, open PowerShell in the extracted folder and
+run `.\namecheap-ddns.exe --version`. On **macOS or Linux**, run
+`chmod +x namecheap-ddns` and then `./namecheap-ddns --version`.
+Neither command needs a token or changes DNS.
+
+To build from source, run `cargo install --locked --path .` in a checkout.
 
 ### Windows PowerShell
 
@@ -38,9 +49,13 @@ task arguments.
 ## Scheduling and retries
 
 Run the command on the network whose public IPv4 address you want to publish.
-Without `--ip`, [Namecheap](https://www.namecheap.com/support/knowledgebase/article.aspx/29/11/how-to-dynamically-update-the-hosts-ip-with-an-https-request/)
+If both `--ip` and `NAMECHEAP_DDNS_IP` are unset, [Namecheap](https://www.namecheap.com/support/knowledgebase/article.aspx/29/11/how-to-dynamically-update-the-hosts-ip-with-an-https-request/)
 uses the source address of each request. Specify `--ip` to pin the same address
 even if your outgoing route changes. Use one writer per record.
+
+The CLI checks for empty names, whitespace, duplicate hosts and invalid IPv4
+addresses before the first request. It exits with an error if the provider
+returns a different address from the one you requested.
 
 Each invocation updates the requested hosts in order, even if DNS is unchanged.
 Use Windows Task Scheduler, a systemd timer, or launchd for periodic execution.
@@ -71,131 +86,105 @@ and the discussion of idempotence in *Designing Data-Intensive Applications*
 
 ## Usage
 
-Check the help (`--help`) for details on using this tool:
+Run `namecheap-ddns --help` for all options. Set `NAMECHEAP_DDNS_TOKEN` to
+the **Dynamic DNS Password** from Namecheap’s Advanced DNS panel. Keep it
+out of command history, scripts and version control.
 
-```text
-Updates the A + Dynamic DNS records for Namecheap
+| Option | Environment variable | Value |
+| --- | --- | --- |
+| `-d`, `--domain` | `NAMECHEAP_DDNS_DOMAIN` | Domain as shown in your Namecheap account |
+| `-s`, `--subdomain` | `NAMECHEAP_DDNS_SUBDOMAIN` | One host or a comma-separated list. Use `@` for the root or `*` for a wildcard. |
+| `-i`, `--ip` | `NAMECHEAP_DDNS_IP` | Optional IPv4 address |
+| `-t`, `--token` | `NAMECHEAP_DDNS_TOKEN` | Dynamic DNS password. Prefer the environment variable. |
+| `--api-url` | `NAMECHEAP_DDNS_API_URL` | Optional override for the Namecheap endpoint |
 
-Usage: namecheap-ddns [OPTIONS] --domain <DOMAIN> --subdomain <SUBDOMAIN> --token <TOKEN>
-
-Options:
-  -d, --domain <DOMAIN>        The domain with subdomains [env: NAMECHEAP_DDNS_DOMAIN=]
-  -s, --subdomain <SUBDOMAIN>  The subdomain to update [env: NAMECHEAP_DDNS_SUBDOMAIN=]
-  -i, --ip <IP>                The ip address to set on the subdomains (if blank the ip used to
-                               make this request will be used) [env: NAMECHEAP_DDNS_IP=]
-  -t, --token <TOKEN>          The secret token [env: NAMECHEAP_DDNS_TOKEN]
-      --api-url <API_URL>      The API URL [env: NAMECHEAP_DDNS_API_URL=]
-                               [default: https://dynamicdns.park-your-domain.com/update]
-  -h, --help                   Print help
-  -V, --version                Print version
-```
-
-Set `NAMECHEAP_DDNS_TOKEN` to the Dynamic DNS Password from Namecheap's Advanced DNS control panel.
-
-> *Tip:* This is not your Namecheap login password.
+Only override the endpoint if you trust it with your password. It must use
+HTTPS and have no embedded credentials, query or fragment. For local tests,
+HTTP is allowed on loopback IP addresses such as `127.0.0.1` and `[::1]`.
 
 ### Examples
 
-I want to update the host `host1.example.com` with my current public facing ip
-address:
+Update `home.example.com` using your public IPv4 address.
 
 ```console
-$ NAMECHEAP_DDNS_TOKEN=... namecheap-ddns -d example.com -s host1
-host1.example.com IP address updated to: 123.123.123.123
+$ namecheap-ddns -d example.com -s home
+home.example.com IP address updated to: 192.0.2.1
 ```
 
-I want to update multiple subdomains (`host1`, `host2`, and `host3`) with a
-given ip address:
+Set two hosts to a specific address.
 
 ```console
-$ NAMECHEAP_DDNS_TOKEN=... namecheap-ddns \
->     -d example.com \
->     -s host1 -s host2 -s host3 \
->     -i 123.123.123.123
-host1.example.com IP address updated to: 123.123.123.123
-host2.example.com IP address updated to: 123.123.123.123
-host3.example.com IP address updated to: 123.123.123.123
+$ namecheap-ddns -d example.com -s home -s office -i 192.0.2.2
+home.example.com IP address updated to: 192.0.2.2
+office.example.com IP address updated to: 192.0.2.2
 ```
 
-I want to use an environment variable file:
+To reuse these settings in a shell, save the following exports in a private file
+outside your checkout, such as `~/.namecheap-ddns.env`. Set its permissions to
+`600` before adding the password. Run `source ~/.namecheap-ddns.env` in Bash,
+then run `namecheap-ddns`.
 
-```console
-$ cat .env
+```sh
 export NAMECHEAP_DDNS_TOKEN=...
 export NAMECHEAP_DDNS_DOMAIN=example.com
-export NAMECHEAP_DDNS_SUBDOMAIN=host1,host2
-export NAMECHEAP_DDNS_IP=123.123.123.123
-$ source .env
-$ namecheap-ddns
-host1.example.com IP address updated to: 123.123.123.123
+export NAMECHEAP_DDNS_SUBDOMAIN=home,office
+export NAMECHEAP_DDNS_IP=192.0.2.2
 ```
 
-## Linux - systemd
+## Linux with systemd
 
-If you want to set this up as a service you will need to create a service file
-and corresponding timer.
+1. Create a root-only settings file or edit the existing one.
 
-1. Create the service itself that updates your subdomains:
+   ```shell
+   sudo touch /etc/namecheap-ddns.env
+   sudo chown root:root /etc/namecheap-ddns.env
+   sudo chmod 600 /etc/namecheap-ddns.env
+   sudoedit /etc/namecheap-ddns.env
+   ```
 
-   ```desktop
-   # /etc/systemd/system/ddns-update.service
+   Replace the sample values with your settings. Leave out `export`.
 
+   ```ini
+   NAMECHEAP_DDNS_TOKEN=...
+   NAMECHEAP_DDNS_DOMAIN=example.com
+   NAMECHEAP_DDNS_SUBDOMAIN=home,office
+   ```
+
+2. Save this service as `/etc/systemd/system/ddns-update.service`.
+   Adjust the binary path. systemd runs the service under a temporary
+   account and passes the password through its environment.
+
+   ```ini
    [Unit]
    Description=Update DDNS records for Namecheap
+   Wants=network-online.target
    After=network-online.target
 
    [Service]
-   Type=simple
-   Environment=NAMECHEAP_DDNS_TOKEN=<TOKEN>
-   Environment=NAMECHEAP_DDNS_DOMAIN=<DOMAIN>
-   Environment=NAMECHEAP_DDNS_SUBDOMAIN=<SUBDOMAIN>
-   ExecStart=/path/to/namecheap-ddns
-   User=<USER>
-
-   [Install]
-   WantedBy=default.target
+   Type=oneshot
+   EnvironmentFile=/etc/namecheap-ddns.env
+   ExecStart=/usr/local/bin/namecheap-ddns
+   DynamicUser=yes
    ```
 
-   Be sure to fill in the correct path to your binary as well as the
-   environment variables.
+3. Save the timer as `/etc/systemd/system/ddns-update.timer`.
 
-2. Note that the super secret token is in this file, so we should set
-   restrictive permissions:
-
-   ```shell
-   sudo chmod 600 /etc/systemd/system/ddns-update.service
-   ```
-
-3. Create the timer that runs this service:
-
-   ```desktop
-   # /etc/systemd/system/ddns-update.timer
-
+   ```ini
    [Unit]
    Description=Run DDNS update every 15 minutes
-   Requires=ddns-update.service
 
    [Timer]
-   Unit=ddns-update.service
+   OnActiveSec=1s
    OnUnitInactiveSec=15m
-   AccuracySec=1s
 
    [Install]
    WantedBy=timers.target
    ```
 
-4. Now we reload the daemon with the new services and start them:
+4. Start the timer and check the logs.
 
    ```shell
    sudo systemctl daemon-reload
    sudo systemctl enable --now ddns-update.timer
+   sudo journalctl -u ddns-update.service
    ```
-
-   The `enable` flag ensures the timer starts automatically on boot, and
-   `--now` starts it immediately.
-
-You can view the logs from the service with the following command:
-
-```shell
-sudo journalctl -u ddns-update.service
-```

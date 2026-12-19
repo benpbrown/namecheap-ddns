@@ -5,6 +5,17 @@ use std::process::Command;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn ddns_command() -> Command {
+    // Never use a developer's credentials or contact the real provider.
+    let mut cmd = Command::new(cargo::cargo_bin!("namecheap-ddns"));
+    cmd.env_remove("NAMECHEAP_DDNS_DOMAIN")
+        .env_remove("NAMECHEAP_DDNS_SUBDOMAIN")
+        .env_remove("NAMECHEAP_DDNS_TOKEN")
+        .env_remove("NAMECHEAP_DDNS_IP")
+        .env("NAMECHEAP_DDNS_API_URL", "http://127.0.0.1:0/update");
+    cmd
+}
+
 fn success_response(ip: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="utf-16"?>
@@ -96,7 +107,7 @@ fn error_response_missing_message() -> String {
 
 #[test]
 fn missing_required_domain() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args(["--subdomain", "test", "--token", "secret"])
         .assert()
         .failure()
@@ -105,7 +116,7 @@ fn missing_required_domain() {
 
 #[test]
 fn missing_required_subdomain() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args(["--domain", "example.com", "--token", "secret"])
         .assert()
         .failure()
@@ -114,7 +125,7 @@ fn missing_required_subdomain() {
 
 #[test]
 fn missing_required_token() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args(["--domain", "example.com", "--subdomain", "test"])
         .assert()
         .failure()
@@ -123,7 +134,7 @@ fn missing_required_token() {
 
 #[test]
 fn help_output() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .arg("--help")
         .assert()
         .success()
@@ -134,7 +145,7 @@ fn help_output() {
 
 #[test]
 fn version_output() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .arg("--version")
         .assert()
         .success()
@@ -154,7 +165,7 @@ async fn successful_update() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -186,7 +197,7 @@ async fn successful_update_with_custom_ip() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -218,7 +229,7 @@ async fn api_error_response() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -244,7 +255,7 @@ async fn api_multiple_errors_do_not_echo_untrusted_text() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -285,7 +296,7 @@ async fn multiple_subdomains() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -319,7 +330,7 @@ async fn env_var_configuration() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .env(
             "NAMECHEAP_DDNS_API_URL",
             format!("{}/update", mock_server.uri()),
@@ -344,7 +355,7 @@ async fn api_success_but_missing_ip() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -370,7 +381,7 @@ async fn api_error_but_missing_message() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -396,7 +407,7 @@ async fn api_malformed_response() {
         .mount(&mock_server)
         .await;
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args([
             "--api-url",
             &format!("{}/update", mock_server.uri()),
@@ -413,17 +424,15 @@ async fn api_malformed_response() {
 }
 
 fn update_command(server: &MockServer, hosts: &str) -> Command {
-    let mut cmd = Command::new(cargo::cargo_bin!("namecheap-ddns"));
-    cmd.env_remove("NAMECHEAP_DDNS_IP")
-        .env("NAMECHEAP_DDNS_TOKEN", "test-ddns-secret")
-        .args([
-            "--api-url",
-            &format!("{}/update", server.uri()),
-            "--domain",
-            "example.com",
-            "--subdomain",
-            hosts,
-        ]);
+    let mut cmd = ddns_command();
+    cmd.env("NAMECHEAP_DDNS_TOKEN", "test-ddns-secret").args([
+        "--api-url",
+        &format!("{}/update", server.uri()),
+        "--domain",
+        "example.com",
+        "--subdomain",
+        hosts,
+    ]);
     cmd
 }
 
@@ -509,18 +518,24 @@ async fn permanent_errors_and_long_retry_after_do_not_replay() {
 
 #[tokio::test]
 async fn accepts_valid_xml_at_the_size_limit_and_rejects_one_more_byte() {
+    check_size_limit(ResponseTemplate::new(200)).await;
+    check_size_limit(ResponseTemplate::new(200).insert_header("Transfer-Encoding", "chunked"))
+        .await;
+}
+
+async fn check_size_limit(response: ResponseTemplate) {
     let server = MockServer::start().await;
     let xml = success_response("1.2.3.4");
     let at_limit = format!("{xml}{}", " ".repeat(65_536 - xml.len()));
     assert_eq!(at_limit.len(), 65_536);
 
     Mock::given(query_param("host", "large"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{at_limit} ")))
+        .respond_with(response.clone().set_body_string(format!("{at_limit} ")))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(query_param("host", "exact"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(at_limit))
+        .respond_with(response.set_body_string(at_limit))
         .expect(1)
         .mount(&server)
         .await;
@@ -534,7 +549,7 @@ async fn accepts_valid_xml_at_the_size_limit_and_rejects_one_more_byte() {
 
 #[test]
 fn help_never_contains_the_environment_password() {
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .env("NAMECHEAP_DDNS_TOKEN", "secret-from-environment")
         .arg("--help")
         .assert()
@@ -599,7 +614,7 @@ fn assert_recovers_from_truncation(chunk: &'static str) {
         requests
     });
 
-    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+    ddns_command()
         .args(["--api-url", &url, "-d", "example.com", "-s", "home"])
         .args(["--token", "test-token", "--ip", "1.2.3.4"])
         .assert()
@@ -670,4 +685,96 @@ async fn a_provider_cannot_echo_an_encoded_secret_into_logs() {
         .failure()
         .stderr(predicate::str::contains("fake").not())
         .stdout(predicate::str::contains("fake").not());
+}
+
+#[tokio::test]
+async fn invalid_settings_cannot_partially_update_a_batch() {
+    let server = MockServer::start().await;
+    for hosts in ["home,", "home, ,office", "home,HOME", "home,office\nlog"] {
+        update_command(&server, hosts).assert().failure();
+    }
+    for ip in ["", "not-an-ip", "256.0.0.1", "::1"] {
+        update_command(&server, "home")
+            .args(["--ip", ip])
+            .assert()
+            .failure();
+    }
+    ddns_command()
+        .env("NAMECHEAP_DDNS_API_URL", server.uri())
+        .args(["-d", " ", "-s", "home", "-t", "fake"])
+        .assert()
+        .failure();
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rejects_unsafe_endpoints_without_sending_or_printing_secrets() {
+    let server = MockServer::start().await;
+    let url = server.uri();
+    for endpoint in [
+        url.replace("127.0.0.1", "localhost"),
+        url.replace("://", "://user:secret@"),
+        format!("{url}/update?host=other&password=secret"),
+        format!("{url}/update#secret"),
+    ] {
+        ddns_command()
+            .env("NAMECHEAP_DDNS_API_URL", endpoint)
+            .env("NAMECHEAP_DDNS_TOKEN", "test-ddns-secret")
+            .args(["-d", "example.com", "-s", "home"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("API URL"))
+            .stderr(predicate::str::contains("secret").not())
+            .stdout(predicate::str::is_empty());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unconfirmed_assignment_fails_once_and_stops_the_batch() {
+    let valid = success_response("192.0.2.1");
+    for reply in [
+        success_response("192.0.2.2"),
+        success_response("invalid"),
+        valid.replace("<Done>true", "<Done>false"),
+        valid.replace("<errors />", "<errors><Err1>secret</Err1></errors>"),
+        valid.replace("SETDNSHOST", "OTHER"),
+        valid.replace("interface-response", "other"),
+        format!("{valid}<unexpected/>"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(reply))
+            .expect(1)
+            .mount(&server)
+            .await;
+        update_command(&server, "home,next")
+            .args(["--ip", "192.0.2.1"])
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("secret").not());
+    }
+}
+
+#[tokio::test]
+async fn retries_server_and_gateway_errors_without_changing_the_assignment() {
+    let server = MockServer::start().await;
+    for status in [500, 504] {
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(success_response("192.0.2.1")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    update_command(&server, "@").assert().success();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.windows(2).all(|pair| pair[0].url == pair[1].url));
 }

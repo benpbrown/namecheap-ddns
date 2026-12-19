@@ -22,13 +22,20 @@ jobs:
       - name: Package tested binaries
         shell: bash
         run: |
+          set -euo pipefail
           mkdir dist
-          for dir in artifacts/namecheap-ddns-*; do
-            target="${dir#artifacts/namecheap-ddns-}"
+          targets=(
+            x86_64-pc-windows-msvc x86_64-unknown-linux-gnu x86_64-unknown-linux-musl
+            aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin
+          )
+          for target in "${targets[@]}"; do
+            dir="artifacts/namecheap-ddns-$target"
             archive="dist/namecheap-ddns-${GITHUB_REF_NAME}-${target}"
-            if [[ -f "$dir/namecheap-ddns.exe" ]]; then
+            if [[ "$target" == x86_64-pc-windows-msvc ]]; then
+              test -s "$dir/namecheap-ddns.exe"
               zip -j "$archive.zip" "$dir/namecheap-ddns.exe"
             else
+              test -s "$dir/namecheap-ddns"
               chmod +x "$dir/namecheap-ddns"
               tar -czf "$archive.tar.gz" -C "$dir" namecheap-ddns
             fi
