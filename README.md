@@ -1,25 +1,51 @@
 # Namecheap DDNS
 
-[![Latest Version](https://img.shields.io/crates/v/namecheap-ddns.svg)](https://crates.io/crates/namecheap-ddns)
-[![Downloads](https://img.shields.io/github/downloads/nickjer/namecheap-ddns/total.svg)](https://github.com/nickjer/namecheap-ddns/releases)
-[![License](https://img.shields.io/github/license/nickjer/namecheap-ddns.svg)](https://github.com/nickjer/namecheap-ddns)
-[![Continuous Integration Status](https://github.com/nickjer/namecheap-ddns/workflows/Continuous%20integration/badge.svg)](https://github.com/nickjer/namecheap-ddns/actions)
+[![CI](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml/badge.svg)](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml)
 
-A command line interface (CLI) used to update the A + Dynamic DNS records for
-Namecheap.
-
-## Pre-compiled Binaries
-
-You can download and run the [pre-compiled binaries] to get up and running
-immediately.
+A one-shot updater for Namecheap A + Dynamic DNS records. This fork of
+[nickjer/namecheap-ddns](https://github.com/nickjer/namecheap-ddns) adds bounded
+retries and native Windows builds.
 
 ## Installation
 
-An alternative is to install using [cargo]:
+Download the artifact for your platform from a successful
+[Actions run](https://github.com/benpbrown/namecheap-ddns/actions/workflows/continuous-integration-workflow.yml).
+For Windows x64, unzip `namecheap-ddns-x86_64-pc-windows-msvc` and run
+`namecheap-ddns.exe --version`. On Linux or macOS, restore the executable bit
+with `chmod +x namecheap-ddns` after unzipping. To build this fork from a checkout,
+run `cargo install --locked --path .`.
 
-```shell
-cargo install namecheap-ddns
-```
+## Scheduling and retries
+
+Run the command on the network whose public IPv4 address you want to publish.
+Without `--ip`, [Namecheap](https://www.namecheap.com/support/knowledgebase/article.aspx/29/11/how-to-dynamically-update-the-hosts-ip-with-an-https-request/)
+uses the source address of each request. Specify `--ip` to pin the same address
+even if your outgoing route changes. Use one writer per record.
+
+Each invocation updates the requested hosts in order, even if DNS is unchanged.
+Use Windows Task Scheduler, a systemd timer, or launchd for periodic execution.
+For example, schedule the executable every 15 minutes on Windows, provide the
+environment variables below to the scheduled account, and select **Do not start
+a new instance** if a run is still active. Disable additional immediate retries
+in the scheduler.
+
+* Each host gets up to three attempts, each with a 10-second request timeout.
+  A timeout can mean the update succeeded but the reply was lost. Repeating
+  the same assignment is safe for a single writer. Earlier hosts are never
+  replayed by the retry loop.
+* Connection interruptions, timeouts, short responses with a declared length,
+  and HTTP 408, 429, 500, 502, 503 or 504 trigger randomized backoff.
+  The first retry waits 0–1 second and the second waits 0–2 seconds.
+  A valid `Retry-After` in seconds or HTTP-date format is a minimum delay
+  before that jitter. If the server asks for more than 10 seconds, the command
+  fails immediately and leaves recovery to a later scheduled run.
+* Redirects, invalid XML, and Namecheap errors such as invalid credentials
+  fail without retry. The first unrecovered failure stops the batch with a
+  nonzero exit code. Diagnostics go to stderr.
+
+The policy follows [Google SRE's guidance on retries](https://sre.google/sre-book/addressing-cascading-failures/#retries)
+and the discussion of idempotence in *Designing Data-Intensive Applications*
+(first edition, chapter 11).
 
 ## Usage
 
@@ -35,7 +61,7 @@ Options:
   -s, --subdomain <SUBDOMAIN>  The subdomain to update [env: NAMECHEAP_DDNS_SUBDOMAIN=]
   -i, --ip <IP>                The ip address to set on the subdomains (if blank the ip used to
                                make this request will be used) [env: NAMECHEAP_DDNS_IP=]
-  -t, --token <TOKEN>          The secret token [env: NAMECHEAP_DDNS_TOKEN=]
+  -t, --token <TOKEN>          The secret token [env: NAMECHEAP_DDNS_TOKEN]
       --api-url <API_URL>      The API URL [env: NAMECHEAP_DDNS_API_URL=]
                                [default: https://dynamicdns.park-your-domain.com/update]
   -h, --help                   Print help
@@ -151,6 +177,3 @@ You can view the logs from the service with the following command:
 ```shell
 sudo journalctl -u ddns-update.service
 ```
-
-[cargo]: https://doc.rust-lang.org/cargo/
-[pre-compiled binaries]: https://github.com/nickjer/namecheap-ddns/releases

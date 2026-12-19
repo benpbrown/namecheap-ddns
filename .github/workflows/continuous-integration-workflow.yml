@@ -1,7 +1,7 @@
 name: Continuous integration
 on:
   push:
-    branches: ['**']
+    branches: [master]
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -11,8 +11,6 @@ permissions:
 
 jobs:
   ci:
-    # Push already tests the head of an in-repository pull request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build and test (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25

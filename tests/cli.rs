@@ -510,3 +510,45 @@ fn help_never_contains_the_environment_password() {
         .success()
         .stdout(predicate::str::contains("secret-from-environment").not());
 }
+
+#[test]
+fn a_truncated_response_replays_the_identical_assignment() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/update", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        let xml = success_response("1.2.3.4");
+        for body in [&xml[..20], &xml[..]] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            requests.push(lines.next().unwrap().unwrap());
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                xml.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+
+    Command::new(cargo::cargo_bin!("namecheap-ddns"))
+        .args(["--api-url", &url, "-d", "example.com", "-s", "home"])
+        .args(["--token", "test-token", "--ip", "1.2.3.4"])
+        .assert()
+        .success();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0], requests[1]);
+}
