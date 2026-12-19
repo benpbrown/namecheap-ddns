@@ -1,37 +1,42 @@
 name: Release
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
 
-permissions:
-  contents: read
+# Publish one completed build at a time. A slow older build must not replace Latest.
+concurrency:
+  group: publish-binaries
+  queue: max
 
 jobs:
-  build:
-    uses: ./.github/workflows/continuous-integration-workflow.yml
-  release:
-    needs: build
+  publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - name: Skip superseded builds before downloading artifacts
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$(jq -rn --arg ref "$GITHUB_REF" '$ref | split("/") | map(@uri) | join("/")')
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.source.outputs.sha == github.sha
         with:
           pattern: namecheap-ddns-*
           path: artifacts
       - name: Package tested binaries
+        if: steps.source.outputs.sha == github.sha
         shell: bash
         run: |
           set -euo pipefail
           mkdir dist
-          targets=(
-            x86_64-pc-windows-msvc x86_64-unknown-linux-gnu x86_64-unknown-linux-musl
-            aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin
-          )
-          for target in "${targets[@]}"; do
-            dir="artifacts/namecheap-ddns-$target"
-            archive="dist/namecheap-ddns-${GITHUB_REF_NAME}-${target}"
-            if [[ "$target" == x86_64-pc-windows-msvc ]]; then
+          package() {
+            local dir="artifacts/namecheap-ddns-$1" archive="dist/namecheap-ddns-$2"
+            if [[ "$2" == windows-x64 ]]; then
               test -s "$dir/namecheap-ddns.exe"
               zip -j "$archive.zip" "$dir/namecheap-ddns.exe"
             else
@@ -39,12 +44,74 @@ jobs:
               chmod +x "$dir/namecheap-ddns"
               tar -czf "$archive.tar.gz" -C "$dir" namecheap-ddns
             fi
-          done
+          }
+          package x86_64-pc-windows-msvc windows-x64
+          package aarch64-apple-darwin macos-arm64
+          package x86_64-apple-darwin macos-x64
+          package x86_64-unknown-linux-gnu linux-x64
+          package x86_64-unknown-linux-musl linux-x64-musl
+          package aarch64-unknown-linux-gnu linux-arm64
           cd dist
           sha256sum *.tar.gz *.zip > checksums-sha256.txt
-      - name: Publish release assets
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          files: dist/*
-          fail_on_unmatched_files: true
-          overwrite_files: true
+
+      - name: Publish the tested commit
+        if: steps.source.outputs.sha == github.sha
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ENCODED_REF: ${{ steps.source.outputs.ref }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          current=$(gh api "repos/$GH_REPO/commits/$ENCODED_REF" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer push superseded this build."
+            exit 0
+          fi
+
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            tag="build-$GITHUB_SHA"
+            # GitHub ignores --target when a tag already exists.
+            refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag")
+            jq -e --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" \
+              'all(.[]; .ref != $ref or .object.sha == $sha)' <<< "$refs" >/dev/null ||
+              fail "Build tag already points to a different commit"
+            title="Namecheap DDNS (${GITHUB_SHA:0:12})"
+            options=(--target "$GITHUB_SHA" --latest)
+          else
+            # Keep explicit version releases separate from the rolling downloads.
+            tag="$GITHUB_REF_NAME"
+            title="Namecheap DDNS $tag"
+            options=(--verify-tag --latest=false)
+          fi
+
+          # GraphQL also finds unpublished drafts. A failed lookup stops the job.
+          id=$(gh api graphql -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" -f tag="$tag" \
+            -f query='query($owner:String!, $repo:String!, $tag:String!) {
+              repository(owner:$owner, name:$repo) { release(tagName:$tag) { databaseId } }
+            }' --jq '.data.repository.release.databaseId // empty')
+          notes="Built and tested from $GITHUB_SHA. Verify downloads with checksums-sha256.txt."
+          if [[ -n "$id" ]]; then
+            release=$(gh api "repos/$GH_REPO/releases/$id")
+            jq -e '.draft == false' <<< "$release" >/dev/null ||
+              fail "Inspect the existing draft in Releases and resolve it before retrying"
+            jq -e --arg notes "$notes" '
+              .body == $notes and .prerelease == false and
+              all(.assets[]; .state == "uploaded" and .size > 0 and
+                (.digest | test("^sha256:[0-9a-f]{64}$")))' <<< "$release" >/dev/null ||
+              fail "Existing release does not match this build or has incomplete uploads"
+            expected=$(cd dist && printf '%s\n' * | sort)
+            actual=$(jq -r '.assets[].name' <<< "$release" | sort)
+            test "$actual" = "$expected" || fail "Unexpected files on the existing release"
+            # A fresh build can have different timestamps. Check the published archives
+            # against their own manifest using GitHub's digests for those exact files.
+            hashes=$(jq -r '.assets[] | select(.name != "checksums-sha256.txt")
+              | "\(.digest[7:])  \(.name)"' <<< "$release" | sort)
+            manifest=$(gh release download "$tag" -p checksums-sha256.txt -O - | sort)
+            test "$hashes" = "$manifest" || fail "Published checksums do not match the archives"
+            echo "Already published $tag."
+            exit 0
+          fi
+          # With files attached, gh uploads to a draft before publishing it.
+          gh release create "$tag" "${options[@]}" --title "$title" --notes "$notes" dist/*

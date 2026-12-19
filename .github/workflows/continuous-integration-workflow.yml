@@ -2,8 +2,8 @@ name: Continuous integration
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
-  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -69,3 +69,13 @@ jobs:
           name: namecheap-ddns-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/namecheap-ddns${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
+
+  release:
+    needs: ci
+    if: >-
+      github.event_name == 'push' && !github.event.deleted &&
+      github.repository == 'benpbrown/namecheap-ddns' && !github.event.repository.private &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-workflow.yml
